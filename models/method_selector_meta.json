@@ -1,0 +1,16 @@
+{
+  "feature_cols": [
+    "cities",
+    "budget_ms",
+    "avg_ms",
+    "avg_cycles",
+    "mean_dist",
+    "std_dist",
+    "dist_cv"
+  ],
+  "classes": [
+    "MULTI_START_2OPT",
+    "NN_2OPT",
+    "PERTURB_2OPT"
+  ]
+}

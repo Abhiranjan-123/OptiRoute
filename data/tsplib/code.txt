@@ -1,0 +1,43 @@
+OptiRoute/
+├── README.md                        # Project overview, build commands, and viva summary
+├── .gitignore                       # Ignores build binaries, temp files, or huge raw dumps
+│
+├── data/
+│   ├── raw/
+│   │   └── tsp.csv                  # Kaggle dataset you downloaded
+│   ├── tsplib/                      # Standard TSPLIB instances (.tsp) + known optima lookup
+│   │   ├── berlin52.tsp
+│   │   ├── kroA100.tsp
+│   │   └── best_known.csv           # dataset_name,best_known_cost
+│   └── synthetic/                   # Generated uniform & clustered 2D datasets
+│       ├── uniform_100.csv
+│       └── clustered_100.csv
+│
+├── cpp/
+│   ├── CMakeLists.txt               # Or a simple build.bat / Makefile for g++ (C++17)
+│   ├── include/
+│   │   ├── point.hpp                # City (x, y) struct & Euclidean / TSPLIB distance helpers
+│   │   ├── timer.hpp                # std::chrono::steady_clock wall-clock budget guard
+│   │   └── solvers.hpp              # NN, 2-Opt, Multi-Start 2-Opt, Double-Bridge Perturbation
+│   └── src/
+│       ├── main.cpp                 # CLI flags (--input, --budget-ms, --seeds, --batch, --out)
+│       ├── csv_parser.cpp           # Reads tsp.csv / synthetic CSVs safely
+│       └── solvers.cpp              # Core heuristic implementations + incremental 2-Opt delta
+│
+├── analysis/
+│   ├── generate_synthetic.py        # Creates uniform & clustered 2D coordinate CSVs
+│   ├── analyze_results.py           # Computes mean, std dev, optimality gap %, and winners
+│   └── plot_charts.py               # Generates Gap vs. Time Budget & method comparison PNGs
+│
+├── outputs/
+│   ├── results.csv                  # Raw batch benchmark logs (instance,method,budget_ms,seed,cost,time_ms,gap_pct)
+│   ├── summary_table.csv            # Aggregated mean & std dev table for report/viva
+│   └── charts/
+│       ├── gap_vs_budget.png
+│       └── method_comparison.png
+│
+├── dashboard/
+│   └── optiroute_dashboard.html     # Interactive 2D tour map + charts + results.csv loader
+│
+└── notes/
+    └── pen_paper_walkthrough.md     # Your manual 5-point calculation & verification notes

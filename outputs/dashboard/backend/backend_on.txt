@@ -1,0 +1,2 @@
+cd D:\OptiRoute\outputs\dashboard\backend
+node src/server.js

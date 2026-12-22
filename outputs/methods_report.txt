@@ -1,0 +1,48 @@
+
+========================================================================
+OPTIRoute - 4 METHODS DETAILED EXECUTION & COMPARISON REPORT
+Budgets (ms): 10 | Seeds per setup: 5
+========================================================================
+
+Method                BestDist    MeanDist      StdDev    AvgGap%       AvgMs  AvgCycles
+------------------------------------------------------------------------
+NN                      642.00    10315.79     7613.52        N/A        0.08        1.0
+NN_2OPT                 552.00     8757.42     6350.23        N/A        2.58        1.0
+MULTI_START_2OPT        552.00     8625.05     6271.18        N/A       10.86       41.0
+PERTURB_2OPT            541.00     8590.84     6208.09        N/A       10.50       57.0
+
+--- Step-by-Step Breakdown: Kaise Hua & Kyu Hua ---
+
+[NN]
+  Kya Hua (Numbers) : Runs=50, BestDist=642.00, MeanDist=10315.79, StdDev=7613.52, AvgTime=0.08 ms, AvgCycles=1.0
+  Kaise Hua (Process): Started from a seed city and greedily picked the closest unvisited city at each step until all cities were visited.
+  Kyu Hua (Reason)   : Very fast and deterministic per start node, but purely local nearest-choice decisions can force long closing edges and higher optimality gap.
+
+[NN_2OPT]
+  Kya Hua (Numbers) : Runs=50, BestDist=552.00, MeanDist=8757.42, StdDev=6350.23, AvgTime=2.58 ms, AvgCycles=1.0
+  Kaise Hua (Process): Built an initial Nearest Neighbor tour and swapped crossing edge pairs (i, i+1) & (j, j+1) whenever dist(a,c)+dist(b,d) < dist(a,b)+dist(c,d) before the time budget expired.
+  Kyu Hua (Reason)   : Removes self-intersections in a 2D tour so distance drops sharply over raw NN, though single-start 2-Opt can stop at a local minimum.
+
+[MULTI_START_2OPT]
+  Kya Hua (Numbers) : Runs=50, BestDist=552.00, MeanDist=8625.05, StdDev=6271.18, AvgTime=10.86 ms, AvgCycles=41.0
+  Kaise Hua (Process): Repeatedly picked new random start cities, built fresh NN tours, polished each with 2-Opt, and kept the shortest tour found within the ms budget.
+  Kyu Hua (Reason)   : More time allows more restarts from different starting cities, increasing the chance of hitting a better basin than a single NN + 2-Opt run.
+
+[PERTURB_2OPT]
+  Kya Hua (Numbers) : Runs=50, BestDist=541.00, MeanDist=8590.84, StdDev=6208.09, AvgTime=10.50 ms, AvgCycles=57.0
+  Kaise Hua (Process): Took the current best tour, applied a 4-segment double-bridge perturbation kick, re-ran 2-Opt, and kept improvements until the ms budget ended.
+  Kyu Hua (Reason)   : Double-bridge perturbation jumps out of a 2-Opt local optimum without trivial edge reversal, helping lower distance/gap when budget allows extra cycles.
+
+
+========================================================================
+OPTIRoute - 4 METHODS SUMMARY
+Budgets (ms): 5 | Seeds per setup: 5
+========================================================================
+
+Method                BestDist    MeanDist      StdDev    AvgGap%       AvgMs  AvgCycles
+------------------------------------------------------------------------
+NN                      612.00    10386.41     7670.40        N/A        0.03        1.0
+NN_2OPT                 556.00     8907.36     6516.17        N/A        1.94        1.0
+MULTI_START_2OPT        552.00     8755.86     6430.11        N/A        5.42       22.0
+PERTURB_2OPT            542.00     8758.26     6445.14        N/A        5.36       35.7
+
