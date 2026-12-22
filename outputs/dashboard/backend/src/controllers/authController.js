@@ -4,6 +4,17 @@ import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import { User } from '../models/User.js';
 
+const isProd = process.env.NODE_ENV === 'production';
+
+function getCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
+    path: '/',
+  };
+}
+
 function getGoogleClient() {
   return new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 }
@@ -16,10 +27,7 @@ function signAuthToken(userId) {
 
 function attachTokenCookie(res, token) {
   res.cookie('optiroute_token', token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
+    ...getCookieOptions(),
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
@@ -226,6 +234,6 @@ export async function updateProfilePic(req, res) {
 }
 
 export async function logout(req, res) {
-  res.clearCookie('optiroute_token', { path: '/' });
+  res.clearCookie('optiroute_token', getCookieOptions());
   return res.json({ success: true });
 }

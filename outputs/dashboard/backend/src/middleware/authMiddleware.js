@@ -3,9 +3,8 @@ import { User } from '../models/User.js';
 
 export async function requireAuth(req, res, next) {
   try {
-    const bearer = req.headers.authorization?.startsWith('Bearer ')
-      ? req.headers.authorization.slice(7)
-      : null;
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
     const token = req.cookies?.optiroute_token || bearer;
 
     if (!token) {
@@ -13,7 +12,9 @@ export async function requireAuth(req, res, next) {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id).select('-passwordHash -resetOtpHash -resetOtpExpires');
+    const user = await User.findById(decoded.id).select(
+      '-passwordHash -resetOtpHash -resetOtpExpires'
+    );
 
     if (!user) {
       return res.status(401).json({ error: 'Unauthorized: user not found' });
