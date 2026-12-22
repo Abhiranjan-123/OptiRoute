@@ -31,11 +31,11 @@ const OLLAMA_MODEL = (
 
 const app = express();
 
-const PORT = Number(process.env.AGENT_PORT || 5001);
+const PORT = Number(process.env.PORT || process.env.AGENT_PORT || 5001);
 const ML_API_URL = (
   process.env.ML_API_URL ||
   process.env.ML_SERVICE_URL ||
-  'http://localhost:8000'
+  'https://optiroute-t94i.onrender.com'
 )
   .trim()
   .replace(/\/+$/, '');
@@ -260,7 +260,7 @@ app.use((req, res) => {
   });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(
     `Agentic server1 running on http://localhost:${PORT} (ML_API_URL=${ML_API_URL}, provider=ollama (${OLLAMA_MODEL}) @ ${OLLAMA_URL})`
   );
