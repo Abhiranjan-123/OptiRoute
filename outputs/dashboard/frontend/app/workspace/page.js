@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 
-const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'https://optiroute-1.onrender.com').replace(/\/$/, '');
+const AUTH_API = (
+  process.env.NEXT_PUBLIC_AUTH_API_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'https://optiroute-1.onrender.com'
+).replace(/\/$/, '');
 const METHODS = ['NN', 'NN_2OPT', 'MULTI_START_2OPT', 'PERTURB_2OPT'];
 const DEFAULT_CENTER = [25.4182, 86.1272];
 
@@ -33,6 +37,18 @@ function rotateOrderToStartAtZero(order) {
   return [...order.slice(zeroPos), ...order.slice(0, zeroPos)];
 }
 
+function parseTourField(tour) {
+  if (Array.isArray(tour)) return tour.map(Number).filter((n) => Number.isInteger(n));
+  if (typeof tour === 'string') {
+    return tour
+      .replace(/[{}[\]]/g, '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n));
+  }
+  return [];
+}
+
 function buildStepsText(cities, order, matrix) {
   if (!order?.length) return [];
   return order.map((idx, i) => {
@@ -47,6 +63,15 @@ function buildStepsText(cities, order, matrix) {
     }
     return `${ordinal(i + 1)} city: ${cities[idx]} -> return to ${cities[nextIdx]} (${legKm} km)`;
   });
+}
+
+function getAuthToken() {
+  if (typeof window === 'undefined') return '';
+  return (
+    window.localStorage.getItem('optiroute_token') ||
+    window.localStorage.getItem('token') ||
+    ''
+  );
 }
 
 function makePinIcon(L, { color, size = 22, label = '', pulse = false, ring = '#ffffff' }) {
@@ -439,21 +464,38 @@ export default function WorkspaceDashboard() {
     setCities((prev) => prev.map((c, i) => (i === idx ? value : c)));
   };
 
-  const geocodeCitiesNominatim = async (cityList) => {
+  const geocodeCities = async (cityList) => {
     const coords = [];
     for (let i = 0; i < cityList.length; i += 1) {
       const name = cityList[i].trim();
       if (!name) throw new Error(`Please enter city name for stop ${i + 1}.`);
 
-      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
-        `${name}, India`
-      )}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Geocoding request failed for "${name}" (HTTP ${res.status}).`);
-      const rows = await res.json();
-      if (!rows?.length) throw new Error(`Location not found on OpenStreetMap: "${name}".`);
+      let resolved = null;
+      try {
+        const proxyRes = await fetch(`/api/geocode?q=${encodeURIComponent(`${name}, India`)}`);
+        if (proxyRes.ok) {
+          const proxyData = await proxyRes.json();
+          const row = Array.isArray(proxyData) ? proxyData[0] : proxyData;
+          if (row?.lat && row?.lon) {
+            resolved = { name, lat: Number(row.lat), lng: Number(row.lon) };
+          }
+        }
+      } catch {
+        // Fallback to direct Nominatim below
+      }
 
-      coords.push({ name, lat: Number(rows[0].lat), lng: Number(rows[0].lon) });
+      if (!resolved) {
+        const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+          `${name}, India`
+        )}`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Geocoding request failed for "${name}" (HTTP ${res.status}).`);
+        const rows = await res.json();
+        if (!rows?.length) throw new Error(`Location not found on OpenStreetMap: "${name}".`);
+        resolved = { name, lat: Number(rows[0].lat), lng: Number(rows[0].lon) };
+      }
+
+      coords.push(resolved);
     }
     setLiveCoords(coords);
     return coords;
@@ -483,7 +525,7 @@ export default function WorkspaceDashboard() {
     let coords;
     let matrix;
     try {
-      coords = await geocodeCitiesNominatim(cities);
+      coords = await geocodeCities(cities);
       await renderInputRedDots(coords, []);
       matrix = await fetchOsrmMatrix(coords);
       setCurrentDistances(
@@ -501,11 +543,15 @@ export default function WorkspaceDashboard() {
     const cityNames = coords.map((c) => c.name);
     const n = coords.length;
     const baseIndices = Array.from({ length: n }, (_, i) => i);
+    const token = getAuthToken();
 
     const apiPromise = (async () => {
       const res = await fetch(`${AUTH_API}/api/route/optimize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         credentials: 'include',
         body: JSON.stringify({
           num_cities: n,
@@ -514,10 +560,10 @@ export default function WorkspaceDashboard() {
           distance_matrix: matrix,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.comparison) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
         throw new Error(
-          data?.error || data?.detail || `Backend/ML error (HTTP ${res.status}). Check ports 5000 & 8000.`
+          data?.error || data?.detail || `Backend/ML error (HTTP ${res.status}).`
         );
       }
       return data;
@@ -552,32 +598,48 @@ export default function WorkspaceDashboard() {
       apiData = data;
     } catch (err) {
       clearMaps();
-      setError(err.message || 'Backend (5000) or ML service (8000) unreachable.');
+      setError(err.message || 'Backend or ML service unreachable.');
       setPhase('error');
       return;
     }
 
+    const comparison = apiData?.comparison || {};
     const results = METHODS.map((method) => {
-      const item = apiData.comparison[method];
-      if (!item?.tour_indices) return null;
-      const order = rotateOrderToStartAtZero(item.tour_indices);
+      const item = comparison[method];
+      if (!item || typeof item !== 'object') return null;
+      const rawTour = item.tour_indices ?? item.tour;
+      const parsed = parseTourField(rawTour);
+      const km = Number(item.total_distance ?? item.distance);
+      if (!parsed.length && !Number.isFinite(km)) return null;
+      const order = parsed.length ? rotateOrderToStartAtZero(parsed) : baseIndices;
       return {
         method,
         order,
-        totalKm: Number(item.total_distance),
+        totalKm: Number.isFinite(km) ? km : Number(apiData.distance ?? 0),
         runtimeMs: Number(item.runtime_ms ?? 0),
       };
     }).filter(Boolean);
 
-    if (!results.length) {
-      setError('ML service returned empty comparison data.');
-      setPhase('error');
-      return;
-    }
+    const modelUsedMethod = apiData.rf_predicted_method || apiData.selected_method || 'PERTURB_2OPT';
+    const fallbackOrder = rotateOrderToStartAtZero(parseTourField(apiData.tour));
+    const fallbackKm = Number(apiData.distance ?? 0);
 
-    const modelUsedMethod = apiData.rf_predicted_method || apiData.selected_method || results[0].method;
-    const chosen = results.find((r) => r.method === modelUsedMethod) || results[0];
-    const stepsText = apiData.steps_text || buildStepsText(cityNames, chosen.order, matrix);
+    const effectiveResults = results.length
+      ? results
+      : [
+          {
+            method: modelUsedMethod,
+            order: fallbackOrder.length ? fallbackOrder : baseIndices,
+            totalKm: fallbackKm,
+            runtimeMs: 0,
+          },
+        ];
+
+    const chosen =
+      effectiveResults.find((r) => r.method === modelUsedMethod) || effectiveResults[0];
+    const stepsText = Array.isArray(apiData.steps_text) && apiData.steps_text.length
+      ? apiData.steps_text
+      : buildStepsText(cityNames, chosen.order, matrix);
 
     setActiveMethod(chosen.method);
     await renderInputRedDots(coords, chosen.order);
@@ -586,10 +648,11 @@ export default function WorkspaceDashboard() {
       coords,
       cityNames,
       matrix,
-      results,
+      results: effectiveResults,
       modelUsedMethod: chosen.method,
       chosen,
       stepsText,
+      hasComparisonMetrics: results.length > 0,
     });
 
     await startLiveTravel(coords, chosen.order);
@@ -782,10 +845,10 @@ export default function WorkspaceDashboard() {
               )}
             </div>
 
-            {report?.results?.length > 0 && (
+            {report?.hasComparisonMetrics && report?.results?.length > 0 && (
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  4 Heuristics Comparison (km)
+                  Heuristics Comparison (km)
                 </p>
                 {report.results.map((r) => {
                   const pct = Math.max(8, (r.totalKm / maxKm) * 100);
@@ -857,71 +920,57 @@ export default function WorkspaceDashboard() {
                     key={`${cityIdx}-${stopIdx}`}
                     className="px-3 py-1.5 rounded-xl text-xs font-bold border border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300"
                   >
-                    #{stopIdx + 1} {report.cityNames[cityIdx]}
+                    {stopIdx + 1}. {report.cityNames[cityIdx]}
                   </span>
                 ))}
               </div>
             </div>
 
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <span className="text-sm font-bold flex items-center gap-2">
-                    <Navigation className="w-4 h-4 text-emerald-500" />
-                    Live Travel Simulation ({simProgress}%)
-                  </span>
-                  <p className="text-xs text-slate-500">
-                    {report.stepsText[activeLeg] || 'Route ready'}
-                  </p>
+              <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <Navigation className="w-4 h-4 text-emerald-500" />
+                  Live Animated Tour Map · {simProgress}%
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {(phase === 'traveling' || phase === 'paused') && (
-                    <button
-                      type="button"
-                      onClick={togglePauseResume}
-                      className="inline-flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
-                    >
-                      {phase === 'traveling' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      {phase === 'traveling' ? 'Pause' : 'Resume'}
-                    </button>
-                  )}
-
-                  {[1, 2, 4].map((spd) => (
-                    <button
-                      key={spd}
-                      type="button"
-                      onClick={() => setSimSpeed(spd)}
-                      className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border cursor-pointer ${
-                        simSpeed === spd
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'border-slate-300 dark:border-slate-700'
-                      }`}
-                    >
-                      {spd}x
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={togglePauseResume}
+                    disabled={phase !== 'traveling' && phase !== 'paused'}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    {phase === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    {phase === 'paused' ? 'Resume' : 'Pause'}
+                  </button>
 
                   <button
                     type="button"
                     onClick={() => startLiveTravel(report.coords, report.chosen.order)}
-                    className="text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-600 text-white cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
                   >
+                    <RotateCcw className="w-3.5 h-3.5" />
                     Replay
                   </button>
-                </div>
-              </div>
 
-              <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800">
-                <div
-                  className="h-full bg-emerald-500 transition-all duration-150"
-                  style={{ width: `${simProgress}%` }}
-                />
+                  {[1, 2, 4].map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => setSimSpeed(sp)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        simSpeed === sp ? 'bg-blue-600 text-white' : 'border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {sp}x
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div
                 ref={outputMapRef}
-                className="h-[420px] sm:h-[560px] lg:h-[650px] w-full bg-slate-100 dark:bg-slate-800"
+                className="h-[360px] sm:h-[480px] lg:h-[560px] w-full bg-slate-100 dark:bg-slate-800"
               />
             </div>
           </section>
@@ -930,4 +979,3 @@ export default function WorkspaceDashboard() {
     </div>
   );
 }
-
