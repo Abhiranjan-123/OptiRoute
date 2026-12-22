@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, Mail, Lock, User, ArrowRight, CheckCircle2 } from 'lucide-react';
 
-const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'https://optiroute-1.onrender.com').replace(/\/$/, '');
 const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '';
 
 async function postAuth(path, body) {

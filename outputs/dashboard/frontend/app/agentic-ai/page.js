@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -22,7 +22,7 @@ import ThemeToggle from '@/components/ThemeToggle';
 const rawAgentBase = (
   process.env.NEXT_PUBLIC_AGENT_API_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
-  'http://localhost:5001'
+  'https://optiroute-2.onrender.com'
 )
   .trim()
   .replace(/\/+$/, '');
@@ -32,7 +32,7 @@ const API_BASE = rawAgentBase.endsWith('/api')
   : rawAgentBase;
 
 const OLLAMA_BASE = (
-  process.env.NEXT_PUBLIC_OLLAMA_URL || 'http://localhost:11434'
+  process.env.NEXT_PUBLIC_OLLAMA_URL || ''
 )
   .trim()
   .replace(/\/+$/, '');
@@ -508,3 +508,4 @@ export default function AgenticChatPage() {
     </div>
   );
 }
+

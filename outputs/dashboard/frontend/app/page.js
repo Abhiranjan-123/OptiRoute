@@ -7,7 +7,7 @@ import HeroMapAnimation from '@/components/HeroMapAnimation';
 import DraggableAIAssistant from '@/components/DraggableAIAssistant';
 import Footer from '@/components/Footer';
 import { ArrowRight, BarChart3, Compass, Cpu, KeyRound, ShieldCheck } from 'lucide-react';
-const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'https://optiroute-1.onrender.com').replace(/\/$/, '');
 async function fetchAuthJson(path, options = {}) {
   const url = `${AUTH_API}${path}`;
   const res = await fetch(url, {
@@ -204,3 +204,4 @@ export default function MainDashboard() {
     </div>
   );
 }
+

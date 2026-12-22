@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 
-const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'https://optiroute-1.onrender.com').replace(/\/$/, '');
 const METHODS = ['NN', 'NN_2OPT', 'MULTI_START_2OPT', 'PERTURB_2OPT'];
 const DEFAULT_CENTER = [25.4182, 86.1272];
 
@@ -930,3 +930,4 @@ export default function WorkspaceDashboard() {
     </div>
   );
 }
+

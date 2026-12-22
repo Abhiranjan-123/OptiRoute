@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useState, useEffect, useCallback } from 'react';
 import Navbar from '@/components/Navbar';
@@ -19,7 +19,7 @@ import {
   Video,
 } from 'lucide-react';
 
-const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+const AUTH_API = (process.env.NEXT_PUBLIC_AUTH_API_URL || 'https://optiroute-1.onrender.com').replace(/\/$/, '');
 
 const SOCIAL_LINKS = [
   { name: 'OptiRoute X', handle: '@optiroute_hq', href: 'https://x.com/optiroute_hq', Icon: MessageSquare },
@@ -339,3 +339,4 @@ export default function ContactPage() {
     </div>
   );
 }
+
