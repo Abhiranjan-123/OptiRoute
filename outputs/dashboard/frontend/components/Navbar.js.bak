@@ -1,0 +1,92 @@
+﻿'use client';
+import { useState, useRef } from 'react';
+import Link from 'next/link';
+import { Route, Camera, LogOut, User, Menu, X } from 'lucide-react';
+export default function Navbar({ user, onOpenAuth, onUpdateAvatar, onLogout }) {
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const fileInputRef = useRef(null);
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      onUpdateAvatar(reader.result);
+      setDropdownOpen(false);
+    };
+    reader.readAsDataURL(file);
+  };
+  return (
+    <nav className="sticky top-0 z-30 w-full bg-white/95 border-b border-slate-200 shadow-sm">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+        <Link href="/" className="flex items-center gap-2.5 group">
+          <div className="bg-blue-600 text-white p-2 rounded-xl group-hover:bg-blue-700 transition">
+            <Route className="w-5 h-5" />
+          </div>
+          <span className="text-xl font-extrabold tracking-tight text-slate-900">
+            Opti<span className="text-blue-600">Route</span>
+          </span>
+        </Link>
+        <div className="hidden md:flex items-center gap-8">
+          <Link href="/" className="text-sm font-semibold text-blue-600">Home</Link>
+          <Link href="/contact" className="text-sm font-medium text-slate-600 hover:text-slate-900 transition">Contact Us</Link>
+          <Link href="/team" className="text-sm font-medium text-slate-600 hover:text-slate-900 transition">Our Team</Link>
+          <div className="relative">
+            {user ? (
+              <button onClick={() => setDropdownOpen(!dropdownOpen)} className="flex items-center gap-2" title={user.name}>
+                {user.avatar ? (
+                  <img src={user.avatar} alt="Profile" className="w-10 h-10 rounded-full object-cover border-2 border-blue-600" />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-sm">
+                    {user.name?.charAt(0).toUpperCase() || 'U'}
+                  </div>
+                )}
+              </button>
+            ) : (
+              <button onClick={onOpenAuth} className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center border border-slate-300" title="Sign In / Sign Up">
+                <User className="w-5 h-5" />
+              </button>
+            )}
+            {user && dropdownOpen && (
+              <div className="absolute right-0 mt-3 w-56 bg-white rounded-xl shadow-xl border border-slate-100 py-2 z-50">
+                <div className="px-4 py-2 border-b border-slate-100">
+                  <p className="text-sm font-semibold text-slate-900 truncate">{user.name}</p>
+                  <p className="text-xs text-slate-500 truncate">{user.email}</p>
+                </div>
+                <button onClick={() => fileInputRef.current?.click()} className="w-full px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2.5">
+                  <Camera className="w-4 h-4 text-blue-600" />
+                  Add / Change Profile Pic
+                </button>
+                <button onClick={() => { setDropdownOpen(false); onLogout(); }} className="w-full px-4 py-2.5 text-left text-sm text-red-600 hover:bg-red-50 flex items-center gap-2.5">
+                  <LogOut className="w-4 h-4" />
+                  Logout
+                </button>
+              </div>
+            )}
+            <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+          </div>
+        </div>
+        <div className="flex items-center gap-3 md:hidden">
+          <button onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="p-2 text-slate-700">
+            {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+          </button>
+        </div>
+      </div>
+      {mobileMenuOpen && (
+        <div className="md:hidden bg-white border-t border-slate-200 px-4 py-3 space-y-2">
+          <Link href="/" className="block py-2 text-sm font-semibold text-blue-600">Home</Link>
+          <Link href="/contact" className="block py-2 text-sm text-slate-700">Contact Us</Link>
+          <Link href="/team" className="block py-2 text-sm text-slate-700">Our Team</Link>
+          {user ? (
+            <>
+              <button onClick={() => fileInputRef.current?.click()} className="block w-full text-left py-2 text-sm text-slate-700">Add Profile Pic</button>
+              <button onClick={onLogout} className="block w-full text-left py-2 text-sm text-red-600 font-medium">Logout</button>
+            </>
+          ) : (
+            <button onClick={onOpenAuth} className="block w-full text-left py-2 text-sm text-blue-600 font-medium">Sign In / Sign Up</button>
+          )}
+        </div>
+      )}
+    </nav>
+  );
+}
