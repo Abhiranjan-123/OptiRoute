@@ -7,7 +7,6 @@ import cors from 'cors';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Preserve non-empty process.env overrides before dotenv loads backend/.env
 const envSnapshot = {
   OLLAMA_URL: (process.env.OLLAMA_URL || '').trim(),
   OLLAMA_MODEL: (process.env.OLLAMA_MODEL || '').trim(),
@@ -29,13 +28,35 @@ const OLLAMA_MODEL = (
   'qwen2.5:3b'
 ).trim();
 
+const LLM_API_KEY = (
+  process.env.LLM_API_KEY ||
+  process.env.GROQ_API_KEY ||
+  process.env.OPENAI_API_KEY ||
+  ''
+).trim();
+
+const LLM_API_URL = (
+  process.env.LLM_API_URL ||
+  (process.env.GROQ_API_KEY
+    ? 'https://api.groq.com/openai/v1/chat/completions'
+    : 'https://api.openai.com/v1/chat/completions')
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+const LLM_MODEL = (
+  process.env.LLM_MODEL ||
+  (process.env.GROQ_API_KEY ? 'llama-3.1-8b-instant' : 'gpt-4o-mini')
+).trim();
+
 const app = express();
+app.set('trust proxy', 1);
 
 const PORT = Number(process.env.PORT || process.env.AGENT_PORT || 5001);
 const ML_API_URL = (
   process.env.ML_API_URL ||
   process.env.ML_SERVICE_URL ||
-  'https://optiroute-t94i.onrender.com'
+  'https://optiroute-3.onrender.com'
 )
   .trim()
   .replace(/\/+$/, '');
@@ -43,17 +64,23 @@ const ML_API_URL = (
 const allowedOrigins = (
   process.env.FRONTEND_ORIGIN ||
   process.env.CLIENT_URL ||
-  'http://localhost:3000'
+  'https://optirout-57qs.vercel.app,http://localhost:3000'
 )
   .split(',')
   .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
+const previewOriginRegex = /^https:\/\/optirout-[a-z0-9-]+\.vercel\.app$/;
+
 app.use(
   cors({
     origin(origin, cb) {
-      if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-      return cb(new Error('Not allowed by CORS'));
+      if (!origin) return cb(null, true);
+      const normalized = origin.replace(/\/+$/, '');
+      if (allowedOrigins.includes(normalized) || previewOriginRegex.test(normalized)) {
+        return cb(null, true);
+      }
+      return cb(new Error(`Not allowed by CORS: ${origin}`));
     },
     credentials: true,
   })
@@ -61,7 +88,7 @@ app.use(
 app.use(express.json({ limit: '2mb' }));
 
 async function checkMlHealth() {
-  const res = await fetch(`${ML_API_URL}/health`, { signal: AbortSignal.timeout(4000) });
+  const res = await fetch(`${ML_API_URL}/health`, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`ML /health returned HTTP ${res.status}`);
   return res.json();
 }
@@ -71,7 +98,7 @@ async function runMlOptimize(payload) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(20000),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.detail || `ML /optimize returned HTTP ${res.status}`);
@@ -83,7 +110,7 @@ function buildMessages(message, safeHistory, toolOutputs) {
     {
       role: 'system',
       content:
-        'You are OptiRoute Agentic AI. Use provided tool outputs accurately, answer clearly and concisely, and match the user language.',
+        'You are OptiRoute Agentic AI. Use provided tool outputs accurately, explain TSP/VRP algorithms and delivery constraints clearly, and match the user language (English or Hinglish).',
     },
     ...safeHistory.slice(-10).map((m) => ({
       role: m?.role === 'assistant' ? 'assistant' : 'user',
@@ -102,7 +129,7 @@ async function callOllama(message, safeHistory, toolOutputs) {
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(12000),
     body: JSON.stringify({
       model: OLLAMA_MODEL,
       stream: false,
@@ -115,42 +142,85 @@ async function callOllama(message, safeHistory, toolOutputs) {
   if (!res.ok) {
     throw new Error(data?.error || `Ollama HTTP ${res.status}`);
   }
-
   return data?.message?.content?.trim() || 'No response generated.';
 }
 
-function buildFallbackReply(message, toolOutputs, reason) {
-  const lines = [
-    `OptiRoute AI (Local Fallback — ${reason}):`,
-    `Message: "${String(message).trim()}"`,
-  ];
-  if (toolOutputs.last_tsp_run) {
-    const r = toolOutputs.last_tsp_run;
-    lines.push(
-      `Last TSP Run: ${r.method || 'N/A'} | Total Distance: ${r.total_km ?? 'N/A'} km | Cities: ${(r.cities || []).join(' -> ')}`
+async function callCloudLlm(message, safeHistory, toolOutputs) {
+  if (!LLM_API_KEY) throw new Error('Cloud LLM API key not configured');
+
+  const res = await fetch(LLM_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${LLM_API_KEY}`,
+    },
+    signal: AbortSignal.timeout(25000),
+    body: JSON.stringify({
+      model: LLM_MODEL,
+      messages: buildMessages(message, safeHistory, toolOutputs),
+      temperature: 0.4,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Cloud LLM HTTP ${res.status}`);
+  }
+  return data?.choices?.[0]?.message?.content?.trim() || 'No response generated.';
+}
+
+function buildSmartFallbackReply(message, toolOutputs) {
+  const q = String(message || '').toLowerCase();
+  const sections = [];
+
+  if (toolOutputs.ml_health) {
+    const h = toolOutputs.ml_health;
+    sections.push(
+      `ML API Status: ${h.status || 'ok'} | Classes: ${(h.classes || []).join(', ')}`
     );
   }
-  if (toolOutputs.optimize) {
-    lines.push(`Optimize Tool: completed (${JSON.stringify(toolOutputs.optimize).slice(0, 240)})`);
+
+  if (toolOutputs.last_tsp_run) {
+    const r = toolOutputs.last_tsp_run;
+    sections.push(
+      `Last TSP Studio Run:\n• Method: ${r.method || 'N/A'}\n• Total Distance: ${r.total_km ?? 'N/A'} km\n• Route: ${(r.cities || []).join(' -> ')}`
+    );
   }
-  if (toolOutputs.ml_health) {
-    lines.push(`ML Health: ${JSON.stringify(toolOutputs.ml_health)}`);
+
+  if (/constraint|delivery|vrp|window|capacity/.test(q)) {
+    sections.push(
+      `Optimizing Delivery Routes with Constraints (VRP):\n` +
+        `1. Road Cost Matrix: Build asymmetric driving distances/durations via OSRM instead of straight-line distances.\n` +
+        `2. Hard vs. Soft Constraints: Enforce vehicle capacity and depot return as hard checks; treat time-window delays as weighted penalties in the objective.\n` +
+        `3. Construct + Improve: Build an initial tour with Nearest Neighbor or Clarke-Wright Savings, then run 2-Opt / Or-Opt / Perturb-2-Opt within budget_ms.`
+    );
+  } else if (/2-opt|2opt|nearest|heuristic|compare/.test(q)) {
+    sections.push(
+      `NN vs. 2-Opt Heuristics:\n` +
+        `• Nearest Neighbor (NN): O(n²) greedy construction — fastest (~1 ms), but often leaves crossing edges.\n` +
+        `• NN + 2-Opt: Removes crossing paths by reversing sub-segments until local optimum.\n` +
+        `• Multi-Start / Perturb 2-Opt: Escapes local minima using multiple starts or double-bridge kicks inside your budget_ms.`
+    );
+  } else if (!sections.length) {
+    sections.push(
+      `OptiRoute Assistant Ready:\n• Ask about NN, NN_2OPT, MULTI_START_2OPT, or PERTURB_2OPT.\n• Click the pulse icon to check live ML API health, or run a route in TSP Studio and attach context.`
+    );
   }
-  if (!Object.keys(toolOutputs).length) {
-    lines.push(`Ensure Ollama is running at ${OLLAMA_URL} with model "${OLLAMA_MODEL}".`);
-  }
-  return lines.join('\n');
+
+  return sections.join('\n\n');
 }
 
 app.get('/health', async (_req, res) => {
+  const provider = LLM_API_KEY ? 'cloud-llm' : 'ollama+smart-fallback';
+  const model = LLM_API_KEY ? LLM_MODEL : OLLAMA_MODEL;
   try {
     const ml = await checkMlHealth();
     return res.json({
       status: 'ok',
       service: 'agentic-server1',
       port: PORT,
-      provider: 'ollama',
-      model: OLLAMA_MODEL,
+      provider,
+      model,
       ml,
     });
   } catch (err) {
@@ -158,8 +228,8 @@ app.get('/health', async (_req, res) => {
       status: 'degraded',
       service: 'agentic-server1',
       port: PORT,
-      provider: 'ollama',
-      model: OLLAMA_MODEL,
+      provider,
+      model,
       mlError: err.message,
     });
   }
@@ -220,17 +290,22 @@ app.post(['/api/agent/chat', '/agent/chat'], async (req, res) => {
       }
     }
 
-    let provider = 'fallback';
+    let provider = 'optiroute-knowledge';
     let reply = '';
 
     try {
       reply = await callOllama(message, safeHistory, toolOutputs);
-      provider = 'ollama';
-      steps.push(`Synthesizer: ollama (${OLLAMA_MODEL})`);
-    } catch (err) {
-      console.error('[server1 ollama error]', err.message);
-      reply = buildFallbackReply(message, toolOutputs, `ollama: ${err.message}`);
-      steps.push('Synthesizer: fallback summary');
+      provider = `ollama (${OLLAMA_MODEL})`;
+      steps.push(`Synthesizer: ${provider}`);
+    } catch {
+      try {
+        reply = await callCloudLlm(message, safeHistory, toolOutputs);
+        provider = `cloud (${LLM_MODEL})`;
+        steps.push(`Synthesizer: ${provider}`);
+      } catch {
+        reply = buildSmartFallbackReply(message, toolOutputs);
+        steps.push('Synthesizer: domain knowledge fallback');
+      }
     }
 
     return res.json({
@@ -254,7 +329,6 @@ app.use((err, _req, res, next) => {
 });
 
 app.use((req, res) => {
-  console.log('[server1 404]', req.method, req.originalUrl);
   res.status(404).json({
     error: `Route not found on server1: ${req.method} ${req.originalUrl}`,
   });
@@ -262,6 +336,6 @@ app.use((req, res) => {
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(
-    `Agentic server1 running on http://localhost:${PORT} (ML_API_URL=${ML_API_URL}, provider=ollama (${OLLAMA_MODEL}) @ ${OLLAMA_URL})`
+    `Agentic server1 running on port ${PORT} (ML_API_URL=${ML_API_URL}, OLLAMA_URL=${OLLAMA_URL}, CLOUD_LLM=${Boolean(LLM_API_KEY)})`
   );
 });
