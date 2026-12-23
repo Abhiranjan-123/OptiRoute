@@ -94,7 +94,7 @@ export default function WorkspaceDashboard() {
   const [cities, setCities] = useState(['Begusarai', 'Patna', 'Muzaffarpur', 'Gaya']);
   const [budgetMs, setBudgetMs] = useState(500);
 
-  const [phase, setPhase] = useState('idle'); // idle | shuffling | traveling | paused | done | error
+  const [phase, setPhase] = useState('idle');
   const [shuffleSeconds, setShuffleSeconds] = useState(0);
   const [activeMethod, setActiveMethod] = useState('NN');
   const [shuffleOrder, setShuffleOrder] = useState([]);
@@ -108,6 +108,7 @@ export default function WorkspaceDashboard() {
   const [error, setError] = useState('');
 
   const leafletRef = useRef(null);
+  const lastReportKeyRef = useRef('');
 
   const inputMapRef = useRef(null);
   const inputMapInstRef = useRef(null);
@@ -208,6 +209,7 @@ export default function WorkspaceDashboard() {
       outputMapInstRef.current?.remove();
       inputMapInstRef.current = null;
       outputMapInstRef.current = null;
+      outputLayerRef.current = null;
     };
   }, [initLeafletMaps, stopShuffle, stopSimulation]);
 
@@ -222,7 +224,7 @@ export default function WorkspaceDashboard() {
       const latLngs = [];
 
       coords.forEach((c, idx) => {
-        const ll = [c.lat, c.lng];
+        const ll = [Number(c.lat), Number(c.lng)];
         latLngs.push(ll);
         L.marker(ll, {
           icon: makePinIcon(L, {
@@ -236,8 +238,12 @@ export default function WorkspaceDashboard() {
           .addTo(layer);
       });
 
-      if (order.length > 1) {
-        const poly = [...order, order[0]].map((i) => [coords[i].lat, coords[i].lng]);
+      const validOrder = order.filter((i) => i >= 0 && i < coords.length);
+      if (validOrder.length > 1) {
+        const poly = [...validOrder, validOrder[0]].map((i) => [
+          Number(coords[i].lat),
+          Number(coords[i].lng),
+        ]);
         L.polyline(poly, {
           color: '#ef4444',
           weight: 3,
@@ -332,16 +338,26 @@ export default function WorkspaceDashboard() {
 
   const startLiveTravel = useCallback(
     async (coords, order) => {
-      const L = await initLeafletMaps();
+      const validOrder = (order || []).filter(
+        (idx) => Number.isInteger(idx) && idx >= 0 && idx < (coords?.length || 0)
+      );
+      if (!coords?.length || validOrder.length < 2) return;
+
+      let L = await initLeafletMaps();
+      for (let attempt = 0; attempt < 8 && !outputMapInstRef.current; attempt += 1) {
+        await new Promise((r) => window.requestAnimationFrame(r));
+        L = await initLeafletMaps();
+      }
+
       const map = outputMapInstRef.current;
       const layer = outputLayerRef.current;
-      if (!L || !map || !layer || !coords?.length || order.length < 2) return;
+      if (!L || !map || !layer) return;
 
       stopSimulation();
       layer.clearLayers();
 
-      const fullOrder = [...order, order[0]];
-      const fullLatLngs = fullOrder.map((idx) => [coords[idx].lat, coords[idx].lng]);
+      const fullOrder = [...validOrder, validOrder[0]];
+      const fullLatLngs = fullOrder.map((idx) => [Number(coords[idx].lat), Number(coords[idx].lng)]);
 
       L.polyline(fullLatLngs, {
         color: '#64748b',
@@ -356,9 +372,9 @@ export default function WorkspaceDashboard() {
         opacity: 0.96,
       }).addTo(layer);
 
-      const stopMarkers = order.map((cityIdx, seqIdx) => {
+      const stopMarkers = validOrder.map((cityIdx, seqIdx) => {
         const c = coords[cityIdx];
-        const marker = L.marker([c.lat, c.lng], {
+        const marker = L.marker([Number(c.lat), Number(c.lng)], {
           icon: makePinIcon(L, {
             color: seqIdx === 0 ? '#10b981' : '#2563eb',
             size: 28,
@@ -387,7 +403,7 @@ export default function WorkspaceDashboard() {
       simStateRef.current = {
         ...simStateRef.current,
         coords,
-        order,
+        order: validOrder,
         fullLatLngs,
         legIndex: 0,
         legT: 0,
@@ -398,7 +414,14 @@ export default function WorkspaceDashboard() {
       };
 
       map.invalidateSize();
-      map.fitBounds(L.latLngBounds(fullLatLngs), { padding: [44, 44] });
+      window.setTimeout(() => {
+        outputMapInstRef.current?.invalidateSize();
+        try {
+          outputMapInstRef.current?.fitBounds(L.latLngBounds(fullLatLngs), { padding: [44, 44] });
+        } catch {
+          // ignore if unmounted
+        }
+      }, 90);
 
       setActiveLeg(0);
       setSimProgress(0);
@@ -407,6 +430,19 @@ export default function WorkspaceDashboard() {
     },
     [initLeafletMaps, stopSimulation, runRafLoop]
   );
+
+  useEffect(() => {
+    if (!report?.coords?.length || !report?.chosen?.order?.length) return;
+    const key = `${report.runId}-${report.chosen.method}-${report.chosen.order.join('-')}`;
+    if (lastReportKeyRef.current === key) return;
+    lastReportKeyRef.current = key;
+    startLiveTravel(report.coords, report.chosen.order);
+  }, [report, startLiveTravel]);
+
+  const handleReplay = useCallback(() => {
+    if (!report?.coords?.length || !report?.chosen?.order?.length) return;
+    startLiveTravel(report.coords, report.chosen.order);
+  }, [report, startLiveTravel]);
 
   const togglePauseResume = () => {
     if (phase === 'traveling') {
@@ -449,6 +485,9 @@ export default function WorkspaceDashboard() {
 
   const handlePlaceCountChange = (val) => {
     const n = Math.max(2, Math.min(10, Number(val) || 2));
+    clearMaps();
+    setReport(null);
+    lastReportKeyRef.current = '';
     setPlaceCount(n);
     setCities((prev) => {
       if (prev.length === n) return prev;
@@ -519,6 +558,7 @@ export default function WorkspaceDashboard() {
     clearMaps();
     setError('');
     setReport(null);
+    lastReportKeyRef.current = '';
     setPhase('shuffling');
     setShuffleSeconds(4);
 
@@ -562,9 +602,7 @@ export default function WorkspaceDashboard() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(
-          data?.error || data?.detail || `Backend/ML error (HTTP ${res.status}).`
-        );
+        throw new Error(data?.error || data?.detail || `Backend/ML error (HTTP ${res.status}).`);
       }
       return data;
     })();
@@ -607,8 +645,9 @@ export default function WorkspaceDashboard() {
     const results = METHODS.map((method) => {
       const item = comparison[method];
       if (!item || typeof item !== 'object') return null;
-      const rawTour = item.tour_indices ?? item.tour;
-      const parsed = parseTourField(rawTour);
+      const parsed = parseTourField(item.tour_indices ?? item.tour).filter(
+        (idx) => idx >= 0 && idx < n
+      );
       const km = Number(item.total_distance ?? item.distance);
       if (!parsed.length && !Number.isFinite(km)) return null;
       const order = parsed.length ? rotateOrderToStartAtZero(parsed) : baseIndices;
@@ -621,7 +660,9 @@ export default function WorkspaceDashboard() {
     }).filter(Boolean);
 
     const modelUsedMethod = apiData.rf_predicted_method || apiData.selected_method || 'PERTURB_2OPT';
-    const fallbackOrder = rotateOrderToStartAtZero(parseTourField(apiData.tour));
+    const fallbackOrder = rotateOrderToStartAtZero(
+      parseTourField(apiData.tour).filter((idx) => idx >= 0 && idx < n)
+    );
     const fallbackKm = Number(apiData.distance ?? 0);
 
     const effectiveResults = results.length
@@ -637,14 +678,16 @@ export default function WorkspaceDashboard() {
 
     const chosen =
       effectiveResults.find((r) => r.method === modelUsedMethod) || effectiveResults[0];
-    const stepsText = Array.isArray(apiData.steps_text) && apiData.steps_text.length
-      ? apiData.steps_text
-      : buildStepsText(cityNames, chosen.order, matrix);
+    const stepsText =
+      Array.isArray(apiData.steps_text) && apiData.steps_text.length
+        ? apiData.steps_text
+        : buildStepsText(cityNames, chosen.order, matrix);
 
     setActiveMethod(chosen.method);
     await renderInputRedDots(coords, chosen.order);
 
     setReport({
+      runId: Date.now(),
       coords,
       cityNames,
       matrix,
@@ -654,8 +697,6 @@ export default function WorkspaceDashboard() {
       stepsText,
       hasComparisonMetrics: results.length > 0,
     });
-
-    await startLiveTravel(coords, chosen.order);
   };
 
   const maxKm = useMemo(
@@ -751,6 +792,7 @@ export default function WorkspaceDashboard() {
                   clearMaps();
                   setPhase('idle');
                   setReport(null);
+                  lastReportKeyRef.current = '';
                   setError('');
                 }}
                 className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
@@ -888,6 +930,7 @@ export default function WorkspaceDashboard() {
             </div>
             <div
               ref={inputMapRef}
+              style={{ minHeight: '340px' }}
               className="h-[340px] sm:h-[460px] lg:h-[540px] w-full bg-slate-100 dark:bg-slate-800"
             />
           </div>
@@ -946,7 +989,7 @@ export default function WorkspaceDashboard() {
 
                   <button
                     type="button"
-                    onClick={() => startLiveTravel(report.coords, report.chosen.order)}
+                    onClick={handleReplay}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -970,6 +1013,7 @@ export default function WorkspaceDashboard() {
 
               <div
                 ref={outputMapRef}
+                style={{ minHeight: '360px' }}
                 className="h-[360px] sm:h-[480px] lg:h-[560px] w-full bg-slate-100 dark:bg-slate-800"
               />
             </div>
