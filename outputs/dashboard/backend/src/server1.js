@@ -49,6 +49,19 @@ const LLM_MODEL = (
   (process.env.GROQ_API_KEY ? 'llama-3.1-8b-instant' : 'gpt-4o-mini')
 ).trim();
 
+const ML_HEALTH_TIMEOUT_MS = Number(process.env.ML_HEALTH_TIMEOUT_MS || 25000);
+const ML_OPTIMIZE_TIMEOUT_MS = Number(process.env.ML_OPTIMIZE_TIMEOUT_MS || 35000);
+const ML_RETRIES = Number(process.env.ML_RETRIES || 1);
+const OLLAMA_TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS || 12000);
+const CLOUD_LLM_TIMEOUT_MS = Number(process.env.CLOUD_LLM_TIMEOUT_MS || 25000);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isLocalhostUrl = (url) =>
+  /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(String(url || '').trim());
+
+const isRenderRuntime = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID);
+
 const app = express();
 app.set('trust proxy', 1);
 
@@ -87,22 +100,47 @@ app.use(
 );
 app.use(express.json({ limit: '2mb' }));
 
+async function fetchMlWithWakeRetry(pathName, options = {}, timeoutMs, retries = ML_RETRIES) {
+  let lastErr;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(`${ML_API_URL}${pathName}`, {
+        ...options,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || `ML ${pathName} returned HTTP ${res.status}`);
+      }
+      return data;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await sleep(1500);
+      }
+    }
+  }
+
+  throw lastErr;
+}
+
 async function checkMlHealth() {
-  const res = await fetch(`${ML_API_URL}/health`, { signal: AbortSignal.timeout(5000) });
-  if (!res.ok) throw new Error(`ML /health returned HTTP ${res.status}`);
-  return res.json();
+  return fetchMlWithWakeRetry('/health', { method: 'GET' }, ML_HEALTH_TIMEOUT_MS, ML_RETRIES);
 }
 
 async function runMlOptimize(payload) {
-  const res = await fetch(`${ML_API_URL}/optimize`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(20000),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.detail || `ML /optimize returned HTTP ${res.status}`);
-  return data;
+  return fetchMlWithWakeRetry(
+    '/optimize',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    ML_OPTIMIZE_TIMEOUT_MS,
+    ML_RETRIES
+  );
 }
 
 function buildMessages(message, safeHistory, toolOutputs) {
@@ -129,7 +167,7 @@ async function callOllama(message, safeHistory, toolOutputs) {
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
     body: JSON.stringify({
       model: OLLAMA_MODEL,
       stream: false,
@@ -154,7 +192,7 @@ async function callCloudLlm(message, safeHistory, toolOutputs) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${LLM_API_KEY}`,
     },
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(CLOUD_LLM_TIMEOUT_MS),
     body: JSON.stringify({
       model: LLM_MODEL,
       messages: buildMessages(message, safeHistory, toolOutputs),
@@ -187,7 +225,14 @@ function buildSmartFallbackReply(message, toolOutputs) {
     );
   }
 
-  if (/constraint|delivery|vrp|window|capacity/.test(q)) {
+  if (/sort|order|sequence|tour/.test(q)) {
+    sections.push(
+      `Sorting & Tour Ordering in TSP:\n` +
+        `• Nearest Neighbor sorts stops greedily by closest next node.\n` +
+        `• 2-Opt / Or-Opt re-orders segments to remove crossings.\n` +
+        `• Multi-Start / Perturb-2-Opt diversifies sequences within budget_ms.`
+    );
+  } else if (/constraint|delivery|vrp|window|capacity/.test(q)) {
     sections.push(
       `Optimizing Delivery Routes with Constraints (VRP):\n` +
         `1. Road Cost Matrix: Build asymmetric driving distances/durations via OSRM instead of straight-line distances.\n` +
@@ -292,20 +337,40 @@ app.post(['/api/agent/chat', '/agent/chat'], async (req, res) => {
 
     let provider = 'optiroute-knowledge';
     let reply = '';
+    const skipLocalOllama = isRenderRuntime && isLocalhostUrl(OLLAMA_URL);
 
-    try {
-      reply = await callOllama(message, safeHistory, toolOutputs);
-      provider = `ollama (${OLLAMA_MODEL})`;
-      steps.push(`Synthesizer: ${provider}`);
-    } catch {
+    if (LLM_API_KEY) {
       try {
         reply = await callCloudLlm(message, safeHistory, toolOutputs);
         provider = `cloud (${LLM_MODEL})`;
         steps.push(`Synthesizer: ${provider}`);
       } catch {
+        if (!skipLocalOllama) {
+          try {
+            reply = await callOllama(message, safeHistory, toolOutputs);
+            provider = `ollama (${OLLAMA_MODEL})`;
+            steps.push(`Synthesizer: ${provider}`);
+          } catch {
+            reply = buildSmartFallbackReply(message, toolOutputs);
+            steps.push('Synthesizer: domain knowledge fallback');
+          }
+        } else {
+          reply = buildSmartFallbackReply(message, toolOutputs);
+          steps.push('Synthesizer: domain knowledge fallback');
+        }
+      }
+    } else if (!skipLocalOllama) {
+      try {
+        reply = await callOllama(message, safeHistory, toolOutputs);
+        provider = `ollama (${OLLAMA_MODEL})`;
+        steps.push(`Synthesizer: ${provider}`);
+      } catch {
         reply = buildSmartFallbackReply(message, toolOutputs);
         steps.push('Synthesizer: domain knowledge fallback');
       }
+    } else {
+      reply = buildSmartFallbackReply(message, toolOutputs);
+      steps.push('Synthesizer: domain knowledge fallback');
     }
 
     return res.json({
